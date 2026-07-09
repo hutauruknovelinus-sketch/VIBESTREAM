@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
+  <rect x="40" y="40" width="450" height="450" rx="64" fill="#111111"/>
+  <rect x="18" y="18" width="450" height="450" rx="64" fill="#A3E635" stroke="#111111" stroke-width="26"/>
+  <circle cx="378" cy="88" r="34" fill="#FF6B6B" stroke="#111111" stroke-width="10"/>
+  <text x="243" y="345" font-family="Poppins, Arial, sans-serif" font-weight="700" font-size="290"
+        text-anchor="middle" fill="#111111">V</text>
+</svg>
