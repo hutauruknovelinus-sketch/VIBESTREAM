@@ -1,183 +1,3 @@
-<?php
-// --- CONFIGURATION & CACHING MANAGEMENT ---
-ini_set('display_errors', 0);
-error_reporting(E_ALL);
-
-$apiKey = 'AIzaSyBsd-RAcDUJ5bc8_BtYDBkPp-1aA9jzZVI'; 
-$q = $_GET['q'] ?? '';
-$view = $_GET['view'] ?? 'search'; // search (beranda), trending, koleksi
-
-define('CACHE_DIR', __DIR__ . '/cache/');
-define('CACHE_EXPIRY', 3600);
-
-if (!is_dir(CACHE_DIR)) {
-    mkdir(CACHE_DIR, 0755, true);
-}
-
-function dapatkanLaguDariYouTube($kataKunci, $keyAPI, $isTrending = false) {
-    $songs = [];
-    $cache_key = $isTrending ? 'yt_trending_id' : 'yt_' . md5(strtolower(trim($kataKunci ?: 'rekomendasi_utama')));
-    $cache_file_path = CACHE_DIR . $cache_key . '.json';
-
-    if (file_exists($cache_file_path) && (time() - filemtime($cache_file_path) < CACHE_EXPIRY)) {
-        $cached_res = file_get_contents($cache_file_path);
-        if ($cached_res) {
-            return json_decode($cached_res, true);
-        }
-    } 
-    
-    if ($isTrending) {
-        $url = "https://www.googleapis.com/youtube/v3/videos?part=snippet&chart=mostPopular&regionCode=ID&videoCategoryId=10&maxResults=25&key={$keyAPI}";
-    } else {
-        $queryFinal = empty($kataKunci) ? "Lagu Pop Indonesia Terbaru Hits 2026" : $kataKunci;
-        $url = "https://www.googleapis.com/youtube/v3/search?part=snippet&q=".urlencode($queryFinal)."&maxResults=25&type=video&videoCategoryId=10&key={$keyAPI}";
-    }
-
-    $res = @file_get_contents($url);
-    
-    if($res){
-        $data = json_decode($res, true);
-        if(isset($data['items'])){
-            foreach($data['items'] as $v){
-                $videoId = $isTrending ? ($v['id'] ?? '') : ($v['id']['videoId'] ?? '');
-                if (!empty($videoId)) {
-                    $songs[] = [
-                        'title'  => $v['snippet']['title'],
-                        'artist' => $v['snippet']['channelTitle'],
-                        'id'     => $videoId,
-                        'cover'  => $v['snippet']['thumbnails']['high']['url'] ?? $v['snippet']['thumbnails']['default']['url']
-                    ];
-                }
-            }
-            if (!empty($songs)) {
-                file_put_contents($cache_file_path, json_encode($songs));
-            }
-        }
-    }
-    return $songs;
-}
-
-// --- BIKIN "SIGNATURE" UNIK DARI JUDUL LAGU: dipakai supaya reupload/video lirik dari lagu YANG SAMA
-//     (beda channel, beda embel-embel seperti "KARAOKE", "MIX LIRIK", "RNB VERSION") dianggap 1 lagu saja ---
-function bikinSignatureLagu($str) {
-    $s = strtolower($str ?? '');
-    $s = preg_replace('/\(.*?\)|\[.*?\]|\{.*?\}/', ' ', $s); // buang isi dalam kurung/bracket
-    $noise = ['official','music','video','audio','lyric','lyrics','lirik','lagu','karaoke','cover',
-        'mix','version','ver','remix','acoustic','instrumental','viral','terbaru','full','album',
-        'ost','soundtrack','hq','hd','mv','4k','musik','dj','slow','bass','boosted','live','concert','tiktok'];
-    foreach ($noise as $w) {
-        $s = preg_replace('/\b' . preg_quote($w, '/') . '\b/', ' ', $s);
-    }
-    $s = preg_replace('/[^a-z0-9\s]/', ' ', $s);
-    $words = array_filter(explode(' ', $s), function($w) { return strlen($w) > 1; });
-    $words = array_unique($words);
-    sort($words);
-    return implode('', $words);
-}
-
-// --- Ambil hasil pencarian YouTube dengan cache, supaya query artis yang sama tidak boros kuota API ---
-function ambilDataYoutubeUntukRekomendasi($queryStr, $apiKeyLocal) {
-    $cacheFile = CACHE_DIR . 'rel_' . md5(strtolower(trim($queryStr))) . '.json';
-    if (file_exists($cacheFile) && (time() - filemtime($cacheFile) < CACHE_EXPIRY)) {
-        $cached = json_decode(file_get_contents($cacheFile), true);
-        if (is_array($cached)) return $cached;
-    }
-    $url = "https://www.googleapis.com/youtube/v3/search?part=snippet&q=".urlencode($queryStr)."&type=video&maxResults=25&videoCategoryId=10&key={$apiKeyLocal}";
-    $res = @file_get_contents($url);
-    if (!$res) {
-        if (file_exists($cacheFile)) {
-            $cached = json_decode(file_get_contents($cacheFile), true);
-            if (is_array($cached)) return $cached;
-        }
-        return [];
-    }
-    $data = json_decode($res, true);
-    $items = $data['items'] ?? [];
-    if (!empty($items)) file_put_contents($cacheFile, json_encode($items));
-    return $items;
-}
-
-// --- ENDPOINT REKOMENDASI LAGU SEJENIS ---
-if (isset($_GET['ajax_related'])) {
-    header('Content-Type: application/json');
-    $artistName = $_GET['artist'] ?? '';
-    $trackTitle = $_GET['title'] ?? '';
-    $currentVideoId = $_GET['current_id'] ?? '';
-    $relatedSongs = [];
-
-    $cleanArtist = trim(preg_replace('/(- Topic|VEVO)/i', '', $artistName));
-    $cleanTitle = trim(preg_replace('/^' . preg_quote($cleanArtist, '/') . '\s*[\-\|]\s*/i', '', $trackTitle));
-
-    // PENTING: query TIDAK memasukkan judul lagu yang sedang diputar, supaya YouTube tidak hanya
-    // mengembalikan reupload/video lirik dari lagu yang sama persis (itu penyebab utama "itu-itu lagi").
-    $queryUtama = (!empty($cleanArtist) && strlen($cleanArtist) >= 2)
-        ? $cleanArtist . " full album lagu pilihan"
-        : "Rekomendasi Lagu Indonesia Populer";
-
-    // Gabungkan dengan pool lagu pop/indie umum sebagai cadangan variasi supaya daftar rekomendasi tetap kaya
-    $itemsGabungan = array_merge(
-        ambilDataYoutubeUntukRekomendasi($queryUtama, $apiKey),
-        ambilDataYoutubeUntukRekomendasi("Mix Lagu Pop Indie Indonesia Enak Didengar", $apiKey)
-    );
-
-    $seedSignature = bikinSignatureLagu($cleanArtist . ' ' . $cleanTitle);
-    $seenSignatures = [$seedSignature => true];
-
-    foreach ($itemsGabungan as $v) {
-        if (!isset($v['id']['videoId'])) continue;
-        $itemVideoId = $v['id']['videoId'];
-        $itemTitle = $v['snippet']['title'];
-
-        if ($itemVideoId === $currentVideoId) continue;
-
-        // Lewati kalau signature-nya sama dengan lagu yang sedang diputar ATAU sudah pernah masuk daftar
-        // (ini yang mencegah "Bahagia Lagi (Lirik)", "Bahagia Lagi (Karaoke)", dst dianggap rekomendasi berbeda)
-        $itemSignature = bikinSignatureLagu($itemTitle);
-        if (isset($seenSignatures[$itemSignature])) continue;
-        $seenSignatures[$itemSignature] = true;
-
-        $relatedSongs[] = [
-            'title'  => $itemTitle,
-            'artist' => $v['snippet']['channelTitle'],
-            'id'     => $itemVideoId,
-            'cover'  => $v['snippet']['thumbnails']['high']['url'] ?? $v['snippet']['thumbnails']['default']['url']
-        ];
-    }
-
-    echo json_encode(array_slice($relatedSongs, 0, 25));
-    exit;
-}
-
-// --- ENDPOINT AJAX ROUTER ---
-if (isset($_GET['ajax_view'])) {
-    header('Content-Type: application/json');
-    $targetView = $_GET['ajax_view'];
-    $searchQuery = $_GET['q'] ?? '';
-    
-    $songs = [];
-    $titleText = "VibeStream";
-    
-    if ($targetView === 'trending') {
-        $songs = dapatkanLaguDariYouTube('', $apiKey, true);
-        $titleText = "🔥 Trending Indonesia";
-    } elseif ($targetView === 'search') {
-        $songs = dapatkanLaguDariYouTube($searchQuery, $apiKey, false);
-        $titleText = empty($searchQuery) ? "✨ Disarankan Untuk Anda" : "🔍 Hasil Pencarian";
-    }
-    
-    echo json_encode([
-        'view' => $targetView,
-        'title' => $titleText,
-        'songs' => $songs
-    ]);
-    exit;
-}
-
-// Initial Load data
-$initialSongs = dapatkanLaguDariYouTube($q, $apiKey, false);
-$displayTitle = empty($q) ? "✨ Disarankan Untuk Anda" : "🔍 Hasil Pencarian";
-?>
-
 <!DOCTYPE html>
 <html lang="id">
 <head>
@@ -391,20 +211,179 @@ $displayTitle = empty($q) ? "✨ Disarankan Untuk Anda" : "🔍 Hasil Pencarian"
 <body class="flex flex-col md:flex-row h-screen w-screen overflow-hidden select-none">
 
     <div class="w-full md:w-auto flex-shrink-0 z-50">
-        <?php include 'sidebar.php'; ?>
+        <aside class="w-full md:w-64 bg-[#F0F0F0] p-4 md:p-6 flex flex-col md:gap-8 h-auto md:min-h-screen border-b-[6px] md:border-b-0 md:border-r-[6px] border-black flex-shrink-0 z-50">
+    
+    <div class="flex flex-row md:flex-col justify-between items-center md:items-stretch w-full gap-4">
+        
+        <div class="relative group w-full max-w-[210px] md:max-w-none">
+            <div class="absolute inset-0 bg-black translate-x-1 translate-y-1 group-hover:translate-x-2 group-hover:translate-y-2 transition-transform"></div>
+            <div class="relative bg-[#A3E635] border-4 border-black p-2 md:p-3 flex items-center gap-2 md:gap-3">
+                <svg viewBox="0 0 512 512" class="w-8 h-8 md:w-10 md:h-10 flex-shrink-0" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+                    <rect x="40" y="40" width="450" height="450" rx="64" fill="#111111"/>
+                    <rect x="18" y="18" width="450" height="450" rx="64" fill="#A3E635" stroke="#111111" stroke-width="26"/>
+                    <circle cx="378" cy="88" r="34" fill="#FF6B6B" stroke="#111111" stroke-width="10"/>
+                    <text x="243" y="345" font-family="Poppins, Arial, sans-serif" font-weight="700" font-size="290" text-anchor="middle" fill="#111111">V</text>
+                </svg>
+                <span class="archivo text-lg md:text-2xl font-black italic uppercase tracking-tighter block leading-none">VibeStream</span>
+            </div>
+        </div>
+
+        <div class="block md:hidden text-right flex-shrink-0">
+            <p class="text-[9px] font-black uppercase tracking-[0.2em] text-gray-500">Vibe Player</p>
+            <p class="text-[10px] font-bold text-[#4ADE80] bg-black px-2 py-0.5 border-2 border-black inline-flex items-center gap-1.5 uppercase tracking-tighter mt-1 shadow-[2px_2px_0px_0px_rgba(163,230,53,1)]">
+                <span class="w-1.5 h-1.5 rounded-full bg-[#4ADE80] animate-pulse"></span> Mobile Mode
+            </p>
+        </div>
+
+    </div>
+
+    <nav class="flex flex-row md:flex-col gap-2 md:gap-4 w-full mt-4 md:mt-0">
+        <p class="hidden md:block text-[10px] font-black uppercase tracking-[0.3em] text-gray-500 mb-2 ml-1">Menu Utama</p>
+        
+        <button id="nav-search" onclick="handleNavClick('search')" 
+           class="nav-link active flex-1 md:flex-none flex items-center justify-center md:justify-start gap-2 md:gap-3 bg-white border-4 border-black p-2.5 md:p-4 font-black uppercase text-xs md:text-sm shadow-[3px_3px_0px_0px_rgba(0,0,0,1)] md:shadow-[4px_4px_0px_0px_rgba(0,0,0,1)] hover:bg-[#4ADE80] hover:-translate-y-0.5 md:hover:-translate-y-1 hover:shadow-[5px_5px_0px_0px_rgba(0,0,0,1)] md:hover:shadow-[8px_8px_0px_0px_rgba(0,0,0,1)] active:shadow-none active:translate-y-1 transition-all text-left">
+           <span class="text-lg md:text-xl">🏠</span> <span class="hidden sm:inline md:inline">Beranda</span>
+        </button>
+
+        <button id="nav-trending" onclick="handleNavClick('trending')" 
+           class="nav-link flex-1 md:flex-none flex items-center justify-center md:justify-start gap-2 md:gap-3 bg-white border-4 border-black p-2.5 md:p-4 font-black uppercase text-xs md:text-sm shadow-[3px_3px_0px_0px_rgba(0,0,0,1)] md:shadow-[4px_4px_0px_0px_rgba(0,0,0,1)] hover:bg-[#FACC15] hover:-translate-y-0.5 md:hover:-translate-y-1 hover:shadow-[5px_5px_0px_0px_rgba(0,0,0,1)] md:hover:shadow-[8px_8px_0px_0px_rgba(0,0,0,1)] active:shadow-none active:translate-y-1 transition-all text-left">
+           <span class="text-lg md:text-xl">🔥</span> <span class="hidden sm:inline md:inline">Trending</span>
+        </button>
+
+        <button id="nav-koleksi" onclick="handleNavClick('koleksi')" 
+           class="nav-link flex-1 md:flex-none flex items-center justify-center md:justify-start gap-2 md:gap-3 bg-white border-4 border-black p-2.5 md:p-4 font-black uppercase text-xs md:text-sm shadow-[3px_3px_0px_0px_rgba(0,0,0,1)] md:shadow-[4px_4px_0px_0px_rgba(0,0,0,1)] hover:bg-[#FF6B6B] hover:-translate-y-0.5 md:hover:-translate-y-1 hover:shadow-[5px_5px_0px_0px_rgba(0,0,0,1)] md:hover:shadow-[8px_8px_0px_0px_rgba(0,0,0,1)] active:shadow-none active:translate-y-1 transition-all text-left">
+           <span class="text-lg md:text-xl">📂</span> <span class="hidden sm:inline md:inline">Koleksi</span>
+        </button>
+
+        <button id="installAppBtn" onclick="handleInstallClick()"
+           class="hidden nav-link flex-1 md:flex-none flex items-center justify-center md:justify-start gap-2 md:gap-3 bg-[#FACC15] border-4 border-black p-2.5 md:p-4 font-black uppercase text-xs md:text-sm shadow-[3px_3px_0px_0px_rgba(0,0,0,1)] md:shadow-[4px_4px_0px_0px_rgba(0,0,0,1)] hover:-translate-y-0.5 md:hover:-translate-y-1 hover:shadow-[5px_5px_0px_0px_rgba(0,0,0,1)] md:hover:shadow-[8px_8px_0px_0px_rgba(0,0,0,1)] active:shadow-none active:translate-y-1 transition-all text-left">
+           <span class="text-lg md:text-xl">📲</span> <span class="hidden sm:inline md:inline">Install App</span>
+        </button>
+    </nav>
+
+    <div class="hidden md:block mt-auto">
+        <div class="bg-black text-white p-4 border-4 border-black shadow-[4px_4px_0px_0px_rgba(255,255,255,1)]">
+            <p class="text-[9px] font-black uppercase">Playing From</p>
+            <p class="text-xs font-bold truncate text-[#4ADE80]">Local Storage Mode</p>
+        </div>
+    </div>
+</aside>
+
+<style>
+    /* Styling khusus Neubrutalism untuk tombol navigasi yang sedang Aktif */
+    .nav-link.active {
+        background-color: #000 !important;
+        color: #fff !important;
+        transform: translate(3px, 3px) !important;
+        box-shadow: none !important;
+    }
+    @media (min-width: 768px) {
+        .nav-link.active {
+            transform: translate(4px, 4px) !important;
+        }
+    }
+</style>
+
+<script>
+    /**
+     * Mengatur perpindahan halaman secara internal SPA dan merubah state tombol menu aktif
+     */
+    function handleNavClick(targetView) {
+        // 1. Panggil fungsi inti penukaran view konten di beranda.html (mode SPA)
+        if (typeof switchView === 'function') {
+            switchView(targetView);
+        } else {
+            // Fallback: sedang berada di halaman berdiri sendiri (koleksi.html/trending.html),
+            // arahkan langsung ke aplikasi utama supaya navigasi tetap berfungsi.
+            window.location.href = 'beranda.html?view=' + targetView;
+            return;
+        }
+
+        // 2. Bersihkan semua class 'active' dari semua tombol navigasi
+        document.querySelectorAll('.nav-link').forEach(btn => {
+            btn.classList.remove('active');
+        });
+
+        // 3. Tambahkan class 'active' ke tombol yang baru saja diklik
+        const activeButton = document.getElementById('nav-' + targetView);
+        if (activeButton) {
+            activeButton.classList.add('active');
+        }
+    }
+
+    // Menangani sinkronisasi tombol jika halaman di-reload langsung dengan parameter URL tertentu
+    document.addEventListener("DOMContentLoaded", function() {
+        const urlParams = new URLSearchParams(window.location.search);
+        const currentViewParam = urlParams.get('view') || 'search';
+        
+        document.querySelectorAll('.nav-link').forEach(btn => btn.classList.remove('active'));
+        
+        let activeId = 'nav-search';
+        if (currentViewParam === 'trending') activeId = 'nav-trending';
+        if (currentViewParam === 'koleksi') activeId = 'nav-koleksi';
+        
+        const currentActive = document.getElementById(activeId);
+        if (currentActive) currentActive.classList.add('active');
+    });
+
+    // --- PWA: DAFTARKAN SERVICE WORKER SUPAYA APLIKASI BISA DI-INSTALL/DOWNLOAD ---
+    if ('serviceWorker' in navigator) {
+        window.addEventListener('load', () => {
+            navigator.serviceWorker.register('sw.js').catch((err) => console.warn('Gagal mendaftarkan Service Worker:', err));
+        });
+    }
+
+    function appSudahTerinstall() {
+        return window.matchMedia('(display-mode: standalone)').matches || window.navigator.standalone === true;
+    }
+
+    let deferredInstallPrompt = null;
+    const installAppBtn = document.getElementById('installAppBtn');
+
+    // Chrome/Edge/Android akan memicu event ini kalau aplikasi memenuhi syarat untuk di-install
+    window.addEventListener('beforeinstallprompt', (e) => {
+        e.preventDefault();
+        deferredInstallPrompt = e;
+        if (installAppBtn && !appSudahTerinstall()) {
+            installAppBtn.classList.remove('hidden');
+        }
+    });
+
+    async function handleInstallClick() {
+        if (deferredInstallPrompt) {
+            deferredInstallPrompt.prompt();
+            await deferredInstallPrompt.userChoice;
+            deferredInstallPrompt = null;
+            if (installAppBtn) installAppBtn.classList.add('hidden');
+        } else {
+            // Safari/iOS & browser lain tidak mendukung prompt otomatis -> kasih instruksi manual
+            const pesan = '📲 Buka menu Share/Browser (⋮ atau ⬆️) lalu pilih "Add to Home Screen" / "Install App" untuk memasang aplikasi ini.';
+            if (typeof showToast === 'function') {
+                showToast(pesan);
+            } else {
+                alert(pesan);
+            }
+        }
+    }
+
+    window.addEventListener('appinstalled', () => {
+        if (installAppBtn) installAppBtn.classList.add('hidden');
+        if (typeof showToast === 'function') showToast('✅ VibeStream berhasil di-install!');
+    });
+</script>
     </div>
 
     <div class="flex-1 flex flex-col min-w-0 relative h-full bg-[#FFDEE9]" style="background-image: linear-gradient(0deg, #FFDEE9 0%, #B5FFFC 100%);">
         
         <header class="p-4 md:p-6 flex flex-col sm:flex-row justify-between items-center gap-4 flex-shrink-0">
             <h1 id="pageTitle" class="text-lg md:text-2xl font-black uppercase bg-white px-4 py-1.5 brutal-border brutal-shadow text-center sm:text-left w-full sm:w-auto">
-                <?= $displayTitle ?>
+                ✨ Memuat...
             </h1>
             
             <div id="searchBarContainer" class="relative w-full sm:w-72 md:w-96">
                 <input id="searchInput" 
                        type="text" 
-                       value="<?= htmlspecialchars($q) ?>"
+                       value=""
                        placeholder="Cari musik pilihan..." 
                        class="brutal-input w-full py-2.5 md:py-3 px-4 md:px-5 text-xs md:text-sm uppercase bg-white">
             </div>
@@ -413,141 +392,18 @@ $displayTitle = empty($q) ? "✨ Disarankan Untuk Anda" : "🔍 Hasil Pencarian"
         <main id="dynamic-area" class="p-4 md:p-6 overflow-y-auto flex-1 pb-36 md:pb-32 custom-v-scrollbar">
             <div id="spotify-layout-container" class="space-y-8">
                 
-                <?php if(empty($q)): ?>
-                
-                <div id="quick-access-section" class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-                    <?php 
-                    $quickItems = array_slice($initialSongs, 0, 8);
-                    foreach($quickItems as $s): 
-                    ?>
-                    <div class="card brutal-border brutal-shadow-sm bg-white flex items-center h-16 overflow-hidden pr-2 relative"
-                         onclick="playMusic('<?= $s['id'] ?>', '<?= addslashes($s['title']) ?>', '<?= addslashes($s['artist']) ?>', '<?= $s['cover'] ?>')">
-                        <button onclick="toggleLike(event, '<?= $s['id'] ?>', '<?= addslashes($s['title']) ?>', '<?= addslashes($s['artist']) ?>', '<?= $s['cover'] ?>')" 
-                                class="absolute top-1 right-1 z-10 bg-white border-2 border-black px-1 hover:bg-pink-400 transition-colors text-xs">
-                            💖
-                        </button>
-                        <img src="<?= $s['cover'] ?>" class="h-full aspect-square object-cover brutal-border border-y-0 border-l-0 border-r-4 border-black flex-shrink-0">
-                        <div class="px-3 min-w-0 flex-1 pr-6">
-                            <h4 class="font-black text-xs uppercase truncate" title="<?= htmlspecialchars($s['title']) ?>"><?= htmlspecialchars($s['title']) ?></h4>
-                        </div>
-                    </div>
-                    <?php endforeach; ?>
+                <div id="initial-loading-skeleton" class="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 2xl:grid-cols-5 gap-4">
+                    <div class="skeleton brutal-border aspect-video w-full"></div>
+                    <div class="skeleton brutal-border aspect-video w-full"></div>
+                    <div class="skeleton brutal-border aspect-video w-full"></div>
+                    <div class="skeleton brutal-border aspect-video w-full"></div>
+                    <div class="skeleton brutal-border aspect-video w-full"></div>
+                    <div class="skeleton brutal-border aspect-video w-full"></div>
+                    <div class="skeleton brutal-border aspect-video w-full"></div>
+                    <div class="skeleton brutal-border aspect-video w-full"></div>
+                    <div class="skeleton brutal-border aspect-video w-full"></div>
+                    <div class="skeleton brutal-border aspect-video w-full"></div>
                 </div>
-
-                <div id="jump-back-section">
-                    <div class="flex justify-between items-center mb-3">
-                        <h2 class="text-xl font-black uppercase tracking-tight bg-yellow-300 px-2 py-0.5 brutal-border transform rotate-1">Jump back in</h2>
-                        <span class="text-[10px] font-black uppercase tracking-wider text-black/60 bg-white border border-black px-1.5 py-0.5">Geser Samping →</span>
-                    </div>
-                    <div id="history-container" class="flex gap-4 overflow-x-auto pb-3 pt-1 snap-x snap-mandatory custom-v-scrollbar">
-                        <div id="history-empty" class="w-full text-center py-4 bg-white brutal-border font-bold text-xs uppercase text-gray-400">
-                            Belum ada riwayat musik yang didengar.
-                        </div>
-                    </div>
-                </div>
-
-                <div id="offline-section">
-                    <div class="flex justify-between items-center mb-1">
-                        <h2 class="text-xl font-black uppercase tracking-tight bg-[#4ADE80] px-2 py-0.5 brutal-border transform -rotate-1">⬇ Tersimpan Offline</h2>
-                        <span class="text-[10px] font-black uppercase tracking-wider text-black/60 bg-white border border-black px-1.5 py-0.5">Geser Samping →</span>
-                    </div>
-                    <p class="text-[9px] md:text-[10px] font-bold uppercase text-black/50 mb-2">*Akses cepat tanpa perlu mencari ulang. Pemutaran audio tetap butuh koneksi internet.</p>
-                    <div id="offline-container" class="flex gap-4 overflow-x-auto pb-3 pt-1 snap-x snap-mandatory custom-v-scrollbar">
-                        <div id="offline-empty" class="w-full text-center py-4 bg-white brutal-border font-bold text-xs uppercase text-gray-400">
-                            Belum ada lagu yang disimpan offline.
-                        </div>
-                    </div>
-                </div>
-
-                <div id="new-music-section">
-                    <div class="flex justify-between items-center mb-4">
-                        <h2 class="text-xl font-black uppercase tracking-tight bg-black text-white px-2 py-0.5 transform -rotate-1">It's New Music Friday!</h2>
-                        <span class="text-xs font-black uppercase underline cursor-pointer hover:text-red-500">Show all</span>
-                    </div>
-                    <div class="flex gap-4 overflow-x-auto pb-4 pt-1 snap-x snap-mandatory custom-v-scrollbar">
-                        <?php 
-                        $verticalItems = array_slice($initialSongs, 8, 12);
-                        foreach($verticalItems as $s): 
-                        ?>
-                        <div class="card brutal-border brutal-shadow p-3 flex-none w-56 snap-start flex flex-col justify-between"
-                             onclick="playMusic('<?= $s['id'] ?>', '<?= addslashes($s['title']) ?>', '<?= addslashes($s['artist']) ?>', '<?= $s['cover'] ?>')">
-                            <div class="relative w-full mb-2.5">
-                                <button onclick="toggleLike(event, '<?= $s['id'] ?>', '<?= addslashes($s['title']) ?>', '<?= addslashes($s['artist']) ?>', '<?= $s['cover'] ?>')" 
-                                        class="absolute top-1.5 right-1.5 z-10 bg-white border-2 border-black p-1 hover:bg-pink-400 transition-colors text-xs">
-                                    💖
-                                </button>
-                                <div class="brutal-border overflow-hidden aspect-square bg-black w-full">
-                                    <img src="<?= $s['cover'] ?>" class="w-full h-full object-cover" loading="lazy">
-                                </div>
-                            </div>
-                            <div class="min-w-0">
-                                <h3 class="font-black text-xs uppercase truncate mb-0.5" title="<?= htmlspecialchars($s['title']) ?>"><?= htmlspecialchars($s['title']) ?></h3>
-                                <p class="text-[10px] font-bold opacity-60 uppercase truncate"><?= htmlspecialchars($s['artist']) ?></p>
-                            </div>
-                        </div>
-                        <?php endforeach; ?>
-                    </div>
-                </div>
-
-                <div id="recents-section">
-                    <div class="flex justify-between items-center mb-4">
-                        <h2 class="text-xl font-black uppercase tracking-tight bg-white px-2 py-0.5 brutal-border">Recents</h2>
-                        <span class="text-xs font-black uppercase underline cursor-pointer hover:text-red-500">Show all</span>
-                    </div>
-                    <div class="flex gap-4 overflow-x-auto pb-4 pt-1 snap-x snap-mandatory custom-v-scrollbar">
-                        <?php 
-                        $circleItems = array_slice($initialSongs, 14, 12);
-                        foreach($circleItems as $s): 
-                        ?>
-                        <div class="card brutal-border brutal-shadow p-3 flex-none w-56 snap-start flex flex-col items-center text-center"
-                             onclick="playMusic('<?= $s['id'] ?>', '<?= addslashes($s['title']) ?>', '<?= addslashes($s['artist']) ?>', '<?= $s['cover'] ?>')">
-                            <div class="relative mb-3">
-                                <button onclick="toggleLike(event, '<?= $s['id'] ?>', '<?= addslashes($s['title']) ?>', '<?= addslashes($s['artist']) ?>', '<?= $s['cover'] ?>')" 
-                                        class="absolute top-0 right-0 z-10 bg-white border-2 border-black p-1 hover:bg-pink-400 transition-colors text-xs">
-                                    💖
-                                </button>
-                                <div class="brutal-border rounded-full overflow-hidden aspect-square bg-black w-24 h-24 sm:w-28 sm:h-28">
-                                    <img src="<?= $s['cover'] ?>" class="w-full h-full object-cover" loading="lazy">
-                                </div>
-                            </div>
-                            <div class="w-full min-w-0">
-                                <h3 class="font-black text-xs uppercase truncate" title="<?= htmlspecialchars($s['artist']) ?>"><?= htmlspecialchars($s['artist']) ?></h3>
-                                <p class="text-[9px] font-bold opacity-50 uppercase mt-0.5">Artist</p>
-                            </div>
-                        </div>
-                        <?php endforeach; ?>
-                    </div>
-                </div>
-
-                <?php else: ?>
-                
-                <div id="search-view-grid">
-                    <div id="grid-container" class="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 2xl:grid-cols-5 gap-4">
-                        <?php foreach($initialSongs as $s): ?>
-                        <div class="card brutal-border brutal-shadow p-3 flex flex-col justify-between" 
-                             onclick="playMusic('<?= $s['id'] ?>', '<?= addslashes($s['title']) ?>', '<?= addslashes($s['artist']) ?>', '<?= $s['cover'] ?>')">
-                            <div class="relative w-full mb-3">
-                                <button onclick="toggleLike(event, '<?= $s['id'] ?>', '<?= addslashes($s['title']) ?>', '<?= addslashes($s['artist']) ?>', '<?= $s['cover'] ?>')" 
-                                        class="absolute top-1.5 right-1.5 z-10 bg-white border-2 border-black p-1 hover:bg-pink-400 transition-colors text-xs">
-                                    💖
-                                </button>
-                                <div class="brutal-border overflow-hidden bg-black aspect-video w-full">
-                                    <img src="<?= $s['cover'] ?>" class="w-full h-full object-cover opacity-90" loading="lazy">
-                                </div>
-                            </div>
-                            <div class="flex-1 flex flex-col justify-between min-w-0">
-                                <h3 class="font-black text-sm uppercase mb-1 truncate-custom" title="<?= htmlspecialchars($s['title']) ?>">
-                                    <?= htmlspecialchars($s['title']) ?>
-                                </h3>
-                                <p class="text-xs font-bold opacity-70 uppercase truncate">
-                                    <?= htmlspecialchars($s['artist']) ?>
-                                </p>
-                            </div>
-                        </div>
-                        <?php endforeach; ?>
-                    </div>
-                </div>
-                <?php endif; ?>
 
             </div>
         </main>
@@ -667,11 +523,169 @@ $displayTitle = empty($q) ? "✨ Disarankan Untuk Anda" : "🔍 Hasil Pencarian"
     <script>
         let player;
         let isPlaying = false;
-        let mainPlaylist = <?= json_encode($initialSongs) ?>; 
-        let recommendedPlaylist = []; 
+        let mainPlaylist = [];
+        let recommendedPlaylist = [];
         let currentIndex = -1;
-        let currentView = '<?= $view ?>'; 
-        let globalSearchQuery = '<?= addslashes($q) ?>'; 
+        const _urlParams = new URLSearchParams(window.location.search);
+        let currentView = _urlParams.get('view') || 'search';
+        let globalSearchQuery = _urlParams.get('q') || '';
+
+        // =====================================================================
+        // --- YOUTUBE DATA ENGINE (klien sepenuhnya, menggantikan backend PHP) ---
+        // =====================================================================
+        const YT_API_KEY = 'AIzaSyBsd-RAcDUJ5bc8_BtYDBkPp-1aA9jzZVI';
+        const CACHE_EXPIRY_MS = 3600 * 1000; // 1 jam, sama seperti versi PHP sebelumnya
+
+        function cacheGet(key) {
+            try {
+                const raw = localStorage.getItem('vs_cache_' + key);
+                if (!raw) return null;
+                const parsed = JSON.parse(raw);
+                if (Date.now() - parsed.t > CACHE_EXPIRY_MS) return null;
+                return parsed.d;
+            } catch (e) { return null; }
+        }
+        function cacheSet(key, data) {
+            try {
+                localStorage.setItem('vs_cache_' + key, JSON.stringify({ t: Date.now(), d: data }));
+            } catch (e) { /* localStorage penuh/nonaktif, abaikan saja */ }
+        }
+        function simpleHash(str) {
+            let h = 0;
+            for (let i = 0; i < str.length; i++) {
+                h = (Math.imul(31, h) + str.charCodeAt(i)) | 0;
+            }
+            return (h >>> 0).toString(36);
+        }
+
+        // Setara fungsi PHP dapatkanLaguDariYouTube()
+        async function dapatkanLaguDariYouTube(kataKunci, isTrending = false) {
+            const cacheKey = isTrending ? 'yt_trending' : 'yt_' + simpleHash((kataKunci || 'rekomendasi_utama').toLowerCase().trim());
+            const cached = cacheGet(cacheKey);
+            if (cached) return cached;
+
+            let url;
+            if (isTrending) {
+                url = `https://www.googleapis.com/youtube/v3/videos?part=snippet&chart=mostPopular&regionCode=ID&videoCategoryId=10&maxResults=25&key=${YT_API_KEY}`;
+            } else {
+                const queryFinal = kataKunci ? kataKunci : 'Lagu Pop Indonesia Terbaru Hits 2026';
+                url = `https://www.googleapis.com/youtube/v3/search?part=snippet&q=${encodeURIComponent(queryFinal)}&maxResults=25&type=video&videoCategoryId=10&key=${YT_API_KEY}`;
+            }
+
+            let songs = [];
+            try {
+                const res = await fetch(url);
+                const data = await res.json();
+                if (data.items) {
+                    for (const v of data.items) {
+                        const videoId = isTrending ? (v.id || '') : ((v.id && v.id.videoId) || '');
+                        if (videoId) {
+                            songs.push({
+                                title: v.snippet.title,
+                                artist: v.snippet.channelTitle,
+                                id: videoId,
+                                cover: (v.snippet.thumbnails.high && v.snippet.thumbnails.high.url) || v.snippet.thumbnails.default.url
+                            });
+                        }
+                    }
+                    if (songs.length) cacheSet(cacheKey, songs);
+                }
+            } catch (e) {
+                console.warn('Gagal mengambil data YouTube:', e);
+            }
+            return songs;
+        }
+
+        // Setara fungsi PHP bikinSignatureLagu()
+        function bikinSignatureLagu(str) {
+            let s = (str || '').toLowerCase();
+            s = s.replace(/\(.*?\)|\[.*?\]|\{.*?\}/g, ' ');
+            const noise = ['official','music','video','audio','lyric','lyrics','lirik','lagu','karaoke','cover',
+                'mix','version','ver','remix','acoustic','instrumental','viral','terbaru','full','album',
+                'ost','soundtrack','hq','hd','mv','4k','musik','dj','slow','bass','boosted','live','concert','tiktok'];
+            for (const w of noise) {
+                s = s.replace(new RegExp('\\b' + w + '\\b', 'g'), ' ');
+            }
+            s = s.replace(/[^a-z0-9\s]/g, ' ');
+            let words = s.split(' ').filter(w => w.length > 1);
+            words = [...new Set(words)].sort();
+            return words.join('');
+        }
+
+        // Setara fungsi PHP ambilDataYoutubeUntukRekomendasi()
+        async function ambilDataYoutubeUntukRekomendasi(queryStr) {
+            const cacheKey = 'rel_' + simpleHash(queryStr.toLowerCase().trim());
+            const cached = cacheGet(cacheKey);
+            if (cached) return cached;
+
+            const url = `https://www.googleapis.com/youtube/v3/search?part=snippet&q=${encodeURIComponent(queryStr)}&type=video&maxResults=25&videoCategoryId=10&key=${YT_API_KEY}`;
+            try {
+                const res = await fetch(url);
+                const data = await res.json();
+                const items = data.items || [];
+                if (items.length) cacheSet(cacheKey, items);
+                return items;
+            } catch (e) {
+                return cached || [];
+            }
+        }
+
+        // Setara endpoint PHP ?ajax_related=1
+        async function getRelatedSongsFromApi(artistName, trackTitle, currentVideoId) {
+            const cleanArtist = (artistName || '').replace(/(- Topic|VEVO)/i, '').trim();
+            const escapedArtist = cleanArtist.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+            const cleanTitle = (trackTitle || '').replace(new RegExp('^' + escapedArtist + '\\s*[\\-\\|]\\s*', 'i'), '').trim();
+
+            const queryUtama = (cleanArtist && cleanArtist.length >= 2)
+                ? cleanArtist + ' full album lagu pilihan'
+                : 'Rekomendasi Lagu Indonesia Populer';
+
+            const [a, b] = await Promise.all([
+                ambilDataYoutubeUntukRekomendasi(queryUtama),
+                ambilDataYoutubeUntukRekomendasi('Mix Lagu Pop Indie Indonesia Enak Didengar')
+            ]);
+            const itemsGabungan = [...a, ...b];
+
+            const seedSignature = bikinSignatureLagu(cleanArtist + ' ' + cleanTitle);
+            const seenSignatures = new Set([seedSignature]);
+            const relatedSongs = [];
+
+            for (const v of itemsGabungan) {
+                if (!v.id || !v.id.videoId) continue;
+                const itemVideoId = v.id.videoId;
+                const itemTitle = v.snippet.title;
+                if (itemVideoId === currentVideoId) continue;
+
+                const itemSignature = bikinSignatureLagu(itemTitle);
+                if (seenSignatures.has(itemSignature)) continue;
+                seenSignatures.add(itemSignature);
+
+                relatedSongs.push({
+                    title: itemTitle,
+                    artist: v.snippet.channelTitle,
+                    id: itemVideoId,
+                    cover: (v.snippet.thumbnails.high && v.snippet.thumbnails.high.url) || v.snippet.thumbnails.default.url
+                });
+            }
+            return relatedSongs.slice(0, 25);
+        }
+
+        // Setara endpoint PHP ?ajax_view=...
+        async function getViewData(targetView, searchQuery) {
+            let songs = [];
+            let titleText = 'VibeStream';
+            if (targetView === 'trending') {
+                songs = await dapatkanLaguDariYouTube('', true);
+                titleText = '🔥 Trending Indonesia';
+            } else {
+                songs = await dapatkanLaguDariYouTube(searchQuery, false);
+                titleText = searchQuery ? '🔍 Hasil Pencarian' : '✨ Disarankan Untuk Anda';
+            }
+            return { view: targetView, title: titleText, songs };
+        }
+        // =====================================================================
+        // --- AKHIR YOUTUBE DATA ENGINE ---
+        // =====================================================================
         let currentSongData = null;      // Lagu yang sedang aktif diputar saat ini
         let recentPlayedIds = [];        // Buffer ID lagu yang baru saja diputar (anti-ulang)
 
@@ -918,8 +932,7 @@ $displayTitle = empty($q) ? "✨ Disarankan Untuk Anda" : "🔍 Hasil Pencarian"
                 <div class="w-full h-14 skeleton brutal-border"></div>
                 <div class="w-full h-14 skeleton brutal-border"></div>
                 <div class="w-full h-14 skeleton brutal-border"></div>`;
-            fetch(`${window.location.pathname}?ajax_related=1&artist=${encodeURIComponent(artist)}&title=${encodeURIComponent(title)}&current_id=${currentId}`)
-                .then(res => res.json())
+            getRelatedSongsFromApi(artist, title, currentId)
                 .then(data => {
                     // Buang lagu yang ID-nya sudah pernah diputar baru-baru ini ATAU judulnya sama
                     // dengan lagu yang sedang aktif, supaya tidak "muter itu-itu lagi".
@@ -1448,8 +1461,7 @@ $displayTitle = empty($q) ? "✨ Disarankan Untuk Anda" : "🔍 Hasil Pencarian"
                     ' <span class="loading-dots inline-block"><span>.</span><span>.</span><span>.</span></span>';
                 renderSkeletonGrid();
 
-                fetch(`${window.location.pathname}?ajax_view=${targetView}&q=${encodeURIComponent(globalSearchQuery)}`)
-                    .then(res => res.json())
+                getViewData(targetView, globalSearchQuery)
                     .then(data => {
                         pageTitle.innerText = data.title;
                         mainPlaylist = data.songs;
@@ -1583,8 +1595,7 @@ $displayTitle = empty($q) ? "✨ Disarankan Untuk Anda" : "🔍 Hasil Pencarian"
                 pageTitle.innerHTML = '🔍 Mencari <span class="loading-dots inline-block"><span>.</span><span>.</span><span>.</span></span>';
                 renderSkeletonGrid();
 
-                fetch(`${window.location.pathname}?ajax_view=search&q=${encodeURIComponent(kataKunci)}`)
-                    .then(response => response.json())
+                getViewData('search', kataKunci)
                     .then(data => {
                         pageTitle.innerText = data.title;
                         mainPlaylist = data.songs;
@@ -1635,11 +1646,29 @@ $displayTitle = empty($q) ? "✨ Disarankan Untuk Anda" : "🔍 Hasil Pencarian"
         });
         
         // Panggil render riwayat pertama kali saat dokumen siap,
-        // dan langsung tampilkan view yang diminta lewat URL (?view=koleksi / ?view=trending)
+        // dan langsung tampilkan view yang diminta lewat URL (?view=koleksi / ?view=trending),
+        // atau muat data pencarian awal (dulu dirender server-side lewat PHP, sekarang lewat JS).
         document.addEventListener('DOMContentLoaded', () => {
             renderHistory();
-            if (currentView === 'koleksi' || currentView === 'trending') {
-                switchView(currentView);
+            renderOffline();
+            if (currentView === 'koleksi') {
+                switchView('koleksi');
+            } else if (currentView === 'trending') {
+                switchView('trending');
+            } else {
+                if (searchInput) searchInput.value = globalSearchQuery;
+                pageTitle.innerHTML = '✨ Memuat <span class="loading-dots inline-block"><span>.</span><span>.</span><span>.</span></span>';
+                getViewData('search', globalSearchQuery).then(data => {
+                    pageTitle.innerText = data.title;
+                    mainPlaylist = data.songs;
+                    if (globalSearchQuery === '') {
+                        bukaTemplateSpotify(data.songs);
+                    } else {
+                        bukaTemplateSearchGrid(data.songs);
+                    }
+                    renderHistory();
+                    renderOffline();
+                });
             }
         });
     </script>

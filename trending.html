@@ -1,0 +1,19 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+    <meta charset="UTF-8">
+    <title>Trending - VibeStream</title>
+    <!--
+        trending.html
+        Halaman ini dijadikan alias/redirect ke tampilan "Trending" di dalam aplikasi utama (beranda.html).
+        Alasan: seluruh mesin pemutar musik (player, lirik, riwayat, offline) hidup di beranda.html sebagai SPA.
+        Dengan redirect ini, kartu lagu di halaman Trending bisa benar-benar diputar (bukan cuma alert),
+        dan tetap mendapatkan fitur lirik lagu otomatis.
+    -->
+    <meta http-equiv="refresh" content="0; url=beranda.html?view=trending">
+    <script>window.location.replace('beranda.html?view=trending');</script>
+</head>
+<body>
+    <p>Mengalihkan ke Trending... Jika tidak otomatis, <a href="beranda.html?view=trending">klik di sini</a>.</p>
+</body>
+</html>

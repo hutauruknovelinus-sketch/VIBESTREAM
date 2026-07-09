@@ -76,13 +76,13 @@
      * Mengatur perpindahan halaman secara internal SPA dan merubah state tombol menu aktif
      */
     function handleNavClick(targetView) {
-        // 1. Panggil fungsi inti penukaran view konten di beranda.php (mode SPA)
+        // 1. Panggil fungsi inti penukaran view konten di beranda.html (mode SPA)
         if (typeof switchView === 'function') {
             switchView(targetView);
         } else {
-            // Fallback: sedang berada di halaman berdiri sendiri (koleksi.php/trending.php),
+            // Fallback: sedang berada di halaman berdiri sendiri (koleksi.html/trending.html),
             // arahkan langsung ke aplikasi utama supaya navigasi tetap berfungsi.
-            window.location.href = 'beranda.php?view=' + targetView;
+            window.location.href = 'beranda.html?view=' + targetView;
             return;
         }
 

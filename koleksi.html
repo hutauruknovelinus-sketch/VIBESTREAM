@@ -1,0 +1,19 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+    <meta charset="UTF-8">
+    <title>Koleksi - VibeStream</title>
+    <!--
+        koleksi.html
+        Halaman ini dijadikan alias/redirect ke tampilan "Koleksi" di dalam aplikasi utama (beranda.html).
+        Alasan: seluruh mesin pemutar musik (player, lirik, riwayat, offline) hidup di beranda.html sebagai SPA.
+        Dengan redirect ini, kartu lagu di halaman Koleksi bisa benar-benar diputar (bukan cuma alert),
+        dan tetap mendapatkan fitur playlist/genre serta lirik lagu terbaru secara otomatis.
+    -->
+    <meta http-equiv="refresh" content="0; url=beranda.html?view=koleksi">
+    <script>window.location.replace('beranda.html?view=koleksi');</script>
+</head>
+<body>
+    <p>Mengalihkan ke Koleksi... Jika tidak otomatis, <a href="beranda.html?view=koleksi">klik di sini</a>.</p>
+</body>
+</html>
